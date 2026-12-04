@@ -1,0 +1,8 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+scraper_history.db
+exports/*
+!.gitkeep
+.streamlit/secrets.toml
