@@ -1,6 +1,6 @@
 # Universal Data Scraper
 
-A local Streamlit application for collecting publicly accessible web data, previewing and cleaning results, and exporting CSV, Excel, JSON, TXT, HTML, or XML. It uses generic semantic/structured-data extraction, optional CSS selectors, an optional Playwright rendering path, Reddit's official OAuth API when configured, and YouTube's official Data API when configured.
+A local Streamlit application for collecting publicly accessible web data, previewing and cleaning results, and exporting CSV, Excel, JSON, TXT, HTML, or XML. It uses generic semantic/structured-data extraction, optional CSS selectors, an optional Playwright rendering path, YouTube Data API v3 for video research, and Google Gemini for optional analysis of collected YouTube results.
 
 ## Requirements
 
@@ -36,13 +36,14 @@ The task form automatically tries browser rendering when the HTML looks JavaScri
 
 ## Official API setup
 
-Copy `.env.example` to `.env`, then fill in only the keys you need. Restart Streamlit after editing the file.
+Configure credentials in `.streamlit/secrets.toml` (recommended) or as environment variables. `.env` is also loaded locally as an environment-variable source; start from `.env.example` if preferred. Streamlit secrets take precedence over environment variables.
 
-- **YouTube Data API v3:** create a Google Cloud project, enable YouTube Data API v3, and set `YOUTUBE_API_KEY`. Google enforces project quota units; list calls consume quota, and neither free access nor a particular quota is guaranteed. Official video search results do not include view/like counts; those require an authorized follow-up API request.
-- **Reddit:** configure `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, and a descriptive `REDDIT_USER_AGENT` according to Reddit's current API requirements. Reddit collection through the dedicated adapter requires the registered app credentials.
-- **AI suggestions:** `OPENAI_API_KEY` is reserved for optional future AI mapping. Current instruction-to-field suggestions run locally and need no key.
+- Copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml`, then set `YOUTUBE_API_KEY` and `GEMINI_API_KEY`.
+- Or set those same names in the process environment or a local `.env` file.
+- **YouTube Data API v3:** enable the API in a Google Cloud project. Search results are enriched with public video and channel details; statistics may be unavailable, and Google's project quota applies.
+- **Google Gemini:** the YouTube Research page can make one Gemini request to summarize and analyze the collected results. Analysis is optional and is based only on the returned YouTube sample.
 
-Never commit `.env` or Streamlit secrets. API keys are not saved to task history or exported datasets.
+Never commit `.env` or `.streamlit/secrets.toml`. Both are ignored by Git. API keys are never displayed, written to task history, or included in exports.
 
 ## Workflow
 
@@ -51,6 +52,8 @@ Never commit `.env` or Streamlit secrets. API keys are not saved to task history
 3. Set the record/page limits, timeout, delay, robots.txt preference, and optional browser-rendering choice.
 4. Preview the results, search, choose columns, and remove empty or duplicate rows.
 5. Download a selected dataset in **Export Center**, or revisit saved records in **Scraping History**.
+
+Use **YouTube Research** to search public videos by topic, inspect titles, descriptions, channel details, thumbnails, publication dates, and available statistics, then optionally generate a structured Gemini report.
 
 The generic extractor prefers JSON-LD, Open Graph metadata, article/product semantics, and common page structures. It cannot infer every site's custom layout perfectly; use CSS selectors when page-specific precision is needed.
 

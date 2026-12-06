@@ -8,7 +8,6 @@ from bs4 import BeautifulSoup
 from config.api_config import get_api_config
 from scraper.base_scraper import ScrapeResult
 from scraper.dynamic_scraper import render_page
-from scraper.reddit_scraper import fetch_reddit_listing, reddit_listing_url
 from scraper.static_scraper import StaticFetcher
 from scraper.youtube_scraper import fetch_youtube_video
 from services.extraction_engine import extract_json_records, extract_records
@@ -26,19 +25,13 @@ class UniversalScraper:
         max_records=min(500,max(1,int(max_records))); max_pages=min(10,max(1,int(max_pages)))
         result=ScrapeResult(final_url=url)
         p=urlparse(url); cfg=get_api_config()
-        if p.hostname and (p.hostname.endswith("youtube.com") or p.hostname.endswith("youtu.be")) and cfg.youtube_configured:
+        if p.hostname and p.hostname.lower() in {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be"} and cfg.youtube_configured:
             records=fetch_youtube_video(url,cfg.youtube_key)
             if records is not None:
                 result.records=records[:max_records]; result.method="official YouTube Data API v3"; result.pages_visited=1
                 result.message="Official API used. Like counts may be unavailable for some videos; API project quotas apply."
                 return result
-        reddit_url=reddit_listing_url(url)
-        if reddit_url and cfg.reddit_configured:
-            result.records=fetch_reddit_listing(url,cfg)[:max_records]
-            result.final_url=url; result.method="official Reddit API"; result.pages_visited=1
-            result.message="Official Reddit API used. Access and rate limits depend on Reddit's current API policy and your app credentials."
-            return result
-        targets=[reddit_url or url]
+        targets=[url]
         visited=set()
         records=[]
         for page_num in range(max_pages):

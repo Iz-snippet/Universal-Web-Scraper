@@ -3,16 +3,20 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
+from urllib.parse import quote_plus
 
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from config.api_config import get_api_config
 from config.settings import APP_NAME
 from database.db_manager import HistoryStore
 from scraper.universal_scraper import UniversalScraper
+from scraper.youtube_scraper import YouTubeAPIError, search_youtube
 from services.data_cleaner import clean_dataframe
 from services.export_manager import build_export
+from services.gemini_analysis import GeminiAnalysisError, analyze_youtube_results
 from utils.helpers import suggest_fields
 from utils.logger import configure_logging
 from utils.validators import URLValidationError
@@ -24,13 +28,15 @@ with open("assets/style.css", encoding="utf-8") as _css:
 
 store = HistoryStore()
 st.session_state.setdefault("results", pd.DataFrame())
+st.session_state.setdefault("youtube_results", [])
+st.session_state.setdefault("youtube_report", None)
 st.session_state.setdefault("last_task", None)
 st.session_state.setdefault("field_version", 0)
 st.session_state.setdefault("field_rows", [{"Field name": "title", "CSS selector (optional)": "", "Attribute (optional)": "text"}, {"Field name": "description", "CSS selector (optional)": "", "Attribute (optional)": "text"}, {"Field name": "url", "CSS selector (optional)": "", "Attribute (optional)": "href"}])
 
 with st.sidebar:
     st.markdown("# 🌐 Universal\n### Data Scraper")
-    section = st.radio("Workspace", ["Dashboard", "New Scraping Task", "Scraping History", "Export Center", "API Configuration", "Settings"], label_visibility="collapsed", key="navigation")
+    section = st.radio("Workspace", ["Dashboard", "New Scraping Task", "YouTube Research", "Scraping History", "Export Center", "API Configuration", "Settings"], label_visibility="collapsed", key="navigation")
     st.divider()
     st.caption("Responsible collection · Public data only")
     st.caption("v1.0 · Local-first storage")
@@ -157,6 +163,109 @@ elif section == "New Scraping Task":
             st.rerun()
     st.caption("Collection follows robots.txt where enabled. This app does not bypass login, paywalls, CAPTCHA, or access controls.")
 
+elif section == "YouTube Research":
+    st.title("YouTube research")
+    st.write("Search public YouTube videos through the official Data API, then optionally analyze the collected results with Gemini.")
+    cfg = get_api_config()
+    with st.form("youtube_search_form"):
+        query = st.text_input("Topic or keywords", placeholder="For example: sustainable home gardening")
+        limit = st.number_input("Maximum videos", min_value=1, max_value=100, value=25)
+        analyze_with_gemini = st.checkbox(
+            "Generate a Gemini report",
+            value=cfg.gemini_configured,
+            disabled=not cfg.gemini_configured,
+        )
+        search_submitted = st.form_submit_button("Search YouTube", type="primary")
+    if not cfg.youtube_configured:
+        st.info("Configure YOUTUBE_API_KEY in .streamlit/secrets.toml or the environment to search YouTube.")
+    if not cfg.gemini_configured:
+        st.caption("Gemini analysis is optional. Configure GEMINI_API_KEY to enable it.")
+
+    if search_submitted:
+        if not query.strip():
+            st.error("Enter a topic or keywords to search.")
+        elif not cfg.youtube_configured:
+            st.error("YouTube Data API credentials are missing. Configure YOUTUBE_API_KEY and try again.")
+        else:
+            try:
+                with st.spinner("Searching public YouTube results…"):
+                    records = search_youtube(query, cfg.youtube_key, int(limit))
+                st.session_state.youtube_results = records
+                st.session_state.youtube_report = None
+                store.save_task(
+                    url=f"https://www.youtube.com/results?search_query={quote_plus(query.strip())}",
+                    status="success" if records else "failed",
+                    records=records,
+                    fields=list(records[0]) if records else [],
+                    method="official YouTube Data API v3",
+                    error="" if records else "No public video results were returned.",
+                )
+                if analyze_with_gemini and cfg.gemini_configured and records:
+                    try:
+                        with st.spinner("Generating a Gemini report from the collected results…"):
+                            st.session_state.youtube_report = analyze_youtube_results(records, cfg.gemini_key)
+                    except GeminiAnalysisError as exc:
+                        st.warning(f"YouTube search succeeded, but Gemini analysis could not be completed: {exc}")
+                if records:
+                    st.success(f"Collected {len(records)} public video results.")
+                else:
+                    st.info("YouTube returned no public video results for that search.")
+            except YouTubeAPIError as exc:
+                st.error(str(exc))
+
+    youtube_results = st.session_state.youtube_results
+    if youtube_results:
+        st.subheader("Collected videos")
+        st.dataframe(pd.DataFrame(youtube_results), use_container_width=True)
+        st.caption("Missing statistics indicate the metric was not returned publicly by YouTube.")
+
+        with st.expander("Video thumbnails", expanded=True):
+            preview_cols = st.columns(3)
+            for index, record in enumerate(youtube_results[:9]):
+                column = preview_cols[index % len(preview_cols)]
+                if record.get("thumbnail"):
+                    column.image(
+                        record["thumbnail"],
+                        caption=record.get("title") or "YouTube video",
+                        alt=record.get("title") or "YouTube video thumbnail",
+                    )
+                if record.get("url"):
+                    column.link_button(
+                        "Open video",
+                        record["url"],
+                        key=f"youtube_open_{index}",
+                    )
+
+        csv_payload, csv_mime, csv_ext = build_export(pd.DataFrame(youtube_results), "csv")
+        json_payload, json_mime, json_ext = build_export(pd.DataFrame(youtube_results), "json")
+        export_cols = st.columns(2)
+        export_cols[0].download_button(
+            "Download video results (CSV)",
+            csv_payload,
+            f"youtube_results.{csv_ext}",
+            csv_mime,
+        )
+        export_cols[1].download_button(
+            "Download video results (JSON)",
+            json_payload,
+            f"youtube_results.{json_ext}",
+            json_mime,
+        )
+
+    report = st.session_state.youtube_report
+    if report:
+        st.subheader("Gemini analysis")
+        st.write(report["summary"])
+        st.caption(report["scope_note"])
+        st.json(report)
+        report_payload = json.dumps(report, ensure_ascii=False, indent=2)
+        st.download_button(
+            "Download Gemini report",
+            report_payload,
+            "youtube_report.json",
+            "application/json",
+        )
+
 elif section == "Scraping History":
     st.title("Scraping history")
     if not tasks:
@@ -204,26 +313,19 @@ elif section == "Export Center":
 
 elif section == "API Configuration":
     st.title("API configuration")
-    st.write("Credentials are read from environment variables or Streamlit secrets and are never included in exports.")
-    from config.api_config import get_api_config
+    st.write("Credentials are read on the server from Streamlit secrets or environment variables and are never included in exports.")
     cfg = get_api_config()
-    for label, value, note in [("YouTube Data API v3", cfg.youtube_configured, "Uses the official YouTube Data API. Google applies project quotas; the default quota is limited and can change by project."), ("Reddit API", cfg.reddit_configured, "Requires an app ID, secret, and user agent. Follow Reddit API terms and rate limits."), ("AI field suggestions", cfg.ai_configured, "Optional. Built-in local suggestions work without an AI key.")]:
+    for label, value, note in [
+        ("YouTube Data API v3", cfg.youtube_configured, "Public video search and video/channel details. Google project quota limits apply."),
+        ("Google Gemini", cfg.gemini_configured, "Optional analysis of the YouTube results collected by this app."),
+    ]:
         with st.container(border=True):
             st.subheader(label)
             st.write("Configured" if value else "Not configured")
             st.caption(note)
-    with st.form("api_credentials"):
-        st.caption("Enter a value to add or replace it. Leave the field blank to keep the existing setting.")
-        youtube_key=st.text_input("YouTube Data API key",type="password",placeholder="Configured" if cfg.youtube_configured else "Not configured")
-        reddit_id=st.text_input("Reddit app ID",type="password",placeholder="Configured" if cfg.reddit_configured else "Not configured")
-        reddit_secret=st.text_input("Reddit app secret",type="password",placeholder="Configured" if cfg.reddit_configured else "Not configured")
-        reddit_agent=st.text_input("Reddit user agent",placeholder="Configured" if cfg.reddit_configured else "Example: UniversalDataScraper/1.0 (contact: you@example.com)")
-        ai_key=st.text_input("Optional AI API key",type="password",placeholder="Configured" if cfg.ai_configured else "Not configured")
-        save_credentials=st.form_submit_button("Save credentials locally",type="primary")
-    if save_credentials:
-        from config.api_config import save_api_config
-        save_api_config({"YOUTUBE_API_KEY":youtube_key,"REDDIT_CLIENT_ID":reddit_id,"REDDIT_CLIENT_SECRET":reddit_secret,"REDDIT_USER_AGENT":reddit_agent,"OPENAI_API_KEY":ai_key})
-        st.success("Credentials saved to the local .env file. Values remain masked.")
+    st.markdown("Add credentials to `.streamlit/secrets.toml` (recommended):")
+    st.code('YOUTUBE_API_KEY = ""\nGEMINI_API_KEY = ""', language="toml")
+    st.caption("Environment variables with the same names are supported as a fallback. Restart the app after changing credentials.")
 
 else:
     st.title("Settings")
